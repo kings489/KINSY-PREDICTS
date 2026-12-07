@@ -15,11 +15,6 @@ function authorised(request: Request): boolean {
   return request.headers.get("x-admin-token") === token;
 }
 
-/**
- * POST /api/admin/sync
- * Pulls real fixtures/standings from football-data.org (when a key is present)
- * and re-runs the prediction engine over the imported rows.
- */
 export async function POST(request: Request) {
   if (!authorised(request)) {
     return NextResponse.json({ ok: false, error: "unauthorised" }, { status: 401 });
@@ -28,14 +23,21 @@ export async function POST(request: Request) {
     return NextResponse.json({
       ok: false,
       error: "football-data-key-missing",
-      message:
-        "Set FOOTBALL_DATA_API_KEY to import live fixtures. KINSY keeps serving the resilient offline season until then.",
+      message: "Set FOOTBALL_DATA_API_KEY to import live fixtures.",
     });
   }
 
   try {
     const synced = await syncAll();
-    for (const competition of COMPETITIONS) await syncStandings(competition.code);
+    
+    // NEW: Wrapped the standings loop in a try/catch so it skips restricted leagues
+    for (const competition of COMPETITIONS) {
+      try {
+        await syncStandings(competition.code);
+      } catch (err) {
+        console.warn(`⚠️ Skipping standings for ${competition.code}`);
+      }
+    }
 
     const imported = await db
       .select({ id: fixtures.id })
@@ -46,6 +48,7 @@ export async function POST(request: Request) {
 
     return NextResponse.json({ ok: true, data: { synced, recomputed } });
   } catch (error) {
+    console.error("🔥🔥 REAL SYNC ERROR:", error);
     return NextResponse.json(
       { ok: false, error: error instanceof Error ? error.message : "sync-failed" },
       { status: 500 },
