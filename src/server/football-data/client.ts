@@ -264,11 +264,15 @@ export async function recomputePredictions(fixtureIds: string[]): Promise<number
   return count;
 }
 
-export async function syncAll(): Promise<{ competitions: { competition: string; upserted: number }[]; live: boolean }> {
-  if (!isConfigured()) return { competitions: [], live: false };
+export async function syncAll() {
   const results = [];
   for (const competition of COMPETITIONS) {
-    results.push(await syncCompetition(competition.code));
+    try {
+      const res = await syncCompetition(competition.code);
+      results.push(res);
+    } catch (error) {
+      console.warn(`⚠️ Skipping ${competition.code}: You don't have API access or it failed.`);
+    }
   }
-  return { competitions: results, live: true };
+  return results;
 }
