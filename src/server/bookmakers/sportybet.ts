@@ -1,20 +1,8 @@
 /**
  * SportyBet Ghana adapter.
- *
- * SportyBet has no public developer API, but its web app uses two internal
- * endpoints that we replicate for anonymous, non-staking operations:
- *
- *   GET  /api/{region}/factsCenter/pcUpcomingEvents?sportId=sr:sport:1
- *   POST /api/{region}/orders/share          -> { data: { shareCode, shareURL } }
- *
- * Rules enforced here:
- *  - We NEVER place a bet and never send credentials.
- *  - Every call is short-timeout, cached and failure-tolerant: if the endpoint
- *    changes or blocks us, callers get a graceful error plus a manual slip
- *    summary so the user can still see their selections.
  */
 
-import { getOrSet, CACHE_TTL } from "@/server/lib/cache";
+import { CACHE_TTL } from "@/server/lib/cache";
 
 export const SPORTYBET_BASE = process.env.SPORTYBET_API_BASE ?? "https://www.sportybet.com";
 export const GHANA_REGION = "gh";
@@ -32,7 +20,6 @@ export interface SportybetSelection {
   marketId?: string | number;
   specifier?: string;
   outcomeId: string;
-  /** Display metadata — never sent to the bookmaker, used for the fallback slip. */
   fixtureId?: string;
   market?: string;
   selection?: string;
@@ -45,8 +32,8 @@ export interface SportybetSelection {
 export interface SportybetEvent {
   eventId: string;
   league: string;
-  homeTeam: string;
-  awayTeam: string;
+  homeTeamName: string;
+  awayTeamName: string;
   startTime: string;
   markets: { marketId: string; name: string; outcomes: { outcomeId: string; name: string; odds?: number }[] }[];
 }
@@ -80,9 +67,10 @@ function headers(region: string): Record<string, string> {
     "Content-Type": "application/json",
     Accept: "application/json",
     "Current-Country": region.toUpperCase(),
+    "x-requested-with": "XMLHttpRequest",
     "User-Agent":
       process.env.SPORTYBET_USER_AGENT ??
-      "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
+      "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36",
   };
 }
 
@@ -98,7 +86,6 @@ async function requestJson<T>(url: string, init: RequestInit, timeoutMs = 7000):
   }
 }
 
-/** Draft (local) booking code — clearly not a SportyBet code. */
 export function draftCode(seed: string): string {
   const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
   let hash = 2166136261;
@@ -121,43 +108,55 @@ export function shareUrl(code: string, region = GHANA_REGION): string {
 
 /** Tolerant parser — SportyBet's payload shape has shifted several times. */
 function normaliseEvents(payload: unknown): SportybetEvent[] {
-  const root = payload as { data?: unknown } | undefined;
-  const candidate =
-    (root?.data as { events?: unknown[] } | undefined)?.events ??
-    (Array.isArray(root?.data) ? (root?.data as unknown[]) : null) ??
-    (Array.isArray(payload) ? (payload as unknown[]) : []);
+  const root = payload as { data?: any } | undefined;
+  let candidate: any[] = [];
+
+  if (root?.data?.tournaments && Array.isArray(root.data.tournaments)) {
+    candidate = root.data.tournaments.flatMap((t: any) => t.events || []);
+  } else if (root?.data?.events && Array.isArray(root.data.events)) {
+    candidate = root.data.events;
+  } else if (Array.isArray(root?.data)) {
+    candidate = root.data;
+  } else if (Array.isArray(payload)) {
+    candidate = payload;
+  }
 
   const events: SportybetEvent[] = [];
-  for (const entry of candidate as Record<string, never>[]) {
-    const raw = entry as Record<string, unknown>;
+  for (const entry of candidate) {
+    const raw = entry as Record<string, any>;
     const eventId = String(raw.eventId ?? raw.id ?? "").trim();
     if (!eventId) continue;
-    const marketsRaw = (raw.markets ?? raw.market ?? []) as Record<string, unknown>[];
+
+    const marketsRaw = (raw.markets ?? raw.market ?? []) as Record<string, any>[];
     const markets = marketsRaw.slice(0, 12).map((market) => {
-      const outcomesRaw = (market.outcomes ?? market.selections ?? []) as Record<string, unknown>[];
+      const outcomesRaw = (market.outcomes ?? market.selections ?? []) as Record<string, any>[];
       return {
         marketId: String(market.marketId ?? market.id ?? ""),
-        name: String(market.name ?? market.marketName ?? ""),
+        name: String(market.name ?? market.desc ?? ""),
         outcomes: outcomesRaw.map((outcome) => ({
           outcomeId: String(outcome.outcomeId ?? outcome.id ?? ""),
-          name: String(outcome.name ?? outcome.selection ?? ""),
+          name: String(outcome.name ?? outcome.desc ?? ""),
           odds: Number(outcome.odds ?? outcome.price ?? 0) || undefined,
         })),
       };
     });
+
+    const startTimeRaw = raw.estimateStartTime;
+    const startTime = startTimeRaw ? new Date(startTimeRaw).toISOString() : String(raw.startTime ?? "");
+
     events.push({
       eventId,
       league: String(raw.league ?? raw.tournament ?? raw.competition ?? ""),
-      homeTeam: String(raw.homeTeam ?? raw.home ?? raw.homeName ?? ""),
-      awayTeam: String(raw.awayTeam ?? raw.away ?? raw.awayName ?? ""),
-      startTime: String(raw.startTime ?? raw.startAt ?? raw.date ?? ""),
-      markets,
-    });
+      homeTeamName: String(raw.homeTeamName ?? raw.homeTeam ?? raw.home ?? ""),
+      awayTeamName: String(raw.awayTeamName ?? raw.awayTeam ?? raw.away ?? ""),
+      startTime: startTime,
+      markets: markets,
+    } as SportybetEvent);
   }
   return events;
 }
 
-/** Fetch upcoming football events for a region (cached 10 minutes). */
+/** Fetch upcoming football events for a region. */
 export async function fetchUpcomingEvents(region = GHANA_REGION): Promise<{
   events: SportybetEvent[];
   live: boolean;
@@ -167,16 +166,24 @@ export async function fetchUpcomingEvents(region = GHANA_REGION): Promise<{
     return { events: [], live: false, error: "live-bookmaker-calls-disabled" };
   }
   try {
-    const { value } = await getOrSet(
-      `sportybet:events:${region}`,
-      CACHE_TTL.sportybetEvents,
-      async () => {
-        const url = `${SPORTYBET_BASE}/api/${region}/factsCenter/pcUpcomingEvents?sportId=${FOOTBALL_SPORT_ID}`;
-        const payload = await requestJson<unknown>(url, { method: "GET", headers: headers(region) });
-        return normaliseEvents(payload);
-      },
-    );
-    return { events: value, live: true };
+    const allEvents: SportybetEvent[] = [];
+    let pageNum = 1;
+    let keepFetching = true;
+
+    // Loop through up to 10 pages of 100 events each
+    while (keepFetching && pageNum <= 10) {
+      const url = `${SPORTYBET_BASE}/api/${region}/factsCenter/pcUpcomingEvents?sportId=${FOOTBALL_SPORT_ID}&marketId=1,18,10,29&pageSize=100&pageNum=${pageNum}&option=1`;
+      const payload = await requestJson<unknown>(url, { method: "GET", headers: headers(region) });
+      const events = normaliseEvents(payload);
+
+      if (events.length === 0) {
+        keepFetching = false;
+      } else {
+        allEvents.push(...events);
+        pageNum++;
+      }
+    }
+    return { events: allEvents, live: true };
   } catch (error) {
     return {
       events: [],
@@ -187,13 +194,54 @@ export async function fetchUpcomingEvents(region = GHANA_REGION): Promise<{
 }
 
 function normaliseTeam(value: string): string {
-  return value
+  let str = value
     .toLowerCase()
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
-    .replace(/(fc|cf|sc|ac|afc|ssc|bk|fk|club|united|fc)/g, "")
-    .replace(/[^a-z0-9]+/g, "")
+    .replace(/\b(fc|cf|sc|ac|afc|ssc|bk|fk|club|sg|as|us|ss|ud|ca|rc|rcd|de|sk|pae|cfc|balompie|calcio|1907|1909|1913|1899|07|04|05|65|29|1901|1963|ii|tilburg|praha|munchen)\b/g, "")
+    .replace(/[0-9]/g, "")
+    .replace(/[^a-z]/g, "")
     .trim();
+
+  const aliases: Record<string, string> = {
+    "parissaintgermain": "psg",
+    "parissg": "psg",
+    "internazionale": "inter",
+    "internazionalemilano": "inter",
+    "intermilan": "inter",
+    "bayernmunich": "bayern",
+    "slaviaprague": "slavia",
+    "wolverhamptonwanderers": "wolves",
+    "wolverhampton": "wolves",
+    "atleticomadrid": "atletico",
+    "athleticbilbao": "athletic",
+  };
+
+  for (const [key, val] of Object.entries(aliases)) {
+    if (str.includes(key)) {
+      str = str.replace(key, val);
+    }
+  }
+
+  return str;
+}
+
+function isFuzzyMatch(dbName: string, sbName: string): boolean {
+  const db = normaliseTeam(dbName);
+  const sb = normaliseTeam(sbName);
+  if (!db || !sb) return false;
+
+  if (db === sb || db.includes(sb) || sb.includes(db)) return true;
+
+  if (db.length > 4 && sb.length > 4) {
+    if (db.slice(0, 3) === sb.slice(0, 3) && db.slice(-3) === sb.slice(-3)) return true;
+  }
+
+  const dbWords = dbName.toLowerCase().replace(/[^a-z ]/g, "").split(" ");
+  const sbWords = sbName.toLowerCase().replace(/[^a-z ]/g, "").split(" ");
+  if (dbWords[0] === sbWords[0] && dbWords[dbWords.length - 1] === sbWords[sbWords.length - 1]) return true;
+
+  return false;
 }
 
 /** Map a KINSY fixture onto a SportyBet eventId (teams + kickoff day). */
@@ -201,24 +249,22 @@ export function mapFixtureToEvent(
   events: SportybetEvent[],
   match: { homeTeam: string; awayTeam: string; kickoffUtc: Date },
 ): SportybetEvent | null {
-  const home = normaliseTeam(match.homeTeam);
-  const away = normaliseTeam(match.awayTeam);
   const day = match.kickoffUtc.toISOString().slice(0, 10);
 
-  let best: { event: SportybetEvent; score: number } | null = null;
   for (const event of events) {
-    const eventHome = normaliseTeam(event.homeTeam);
-    const eventAway = normaliseTeam(event.awayTeam);
-    if (!eventHome || !eventAway) continue;
-    let score = 0;
-    if (eventHome === home) score += 2;
-    else if (eventHome.includes(home) || home.includes(eventHome)) score += 1;
-    if (eventAway === away) score += 2;
-    else if (eventAway.includes(away) || away.includes(eventAway)) score += 1;
-    if (event.startTime.slice(0, 10) === day) score += 1;
-    if (score >= 3 && (!best || score > best.score)) best = { event, score };
+    if (event.startTime && event.startTime.slice(0, 10) !== day) continue;
+    if (isFuzzyMatch(match.homeTeam, event.homeTeamName) && isFuzzyMatch(match.awayTeam, event.awayTeamName)) {
+      return event;
+    }
   }
-  return best?.event ?? null;
+
+  for (const event of events) {
+    if (isFuzzyMatch(match.homeTeam, event.homeTeamName) && isFuzzyMatch(match.awayTeam, event.awayTeamName)) {
+      return event;
+    }
+  }
+
+  return null;
 }
 
 export function findOutcomeId(
@@ -244,10 +290,6 @@ export function findOutcomeId(
   return outcome?.outcomeId ?? market.outcomes[0]?.outcomeId ?? null;
 }
 
-/**
- * Create an anonymous share/booking code.
- * POST https://www.sportybet.com/api/{region}/orders/share
- */
 export async function createShareCode(
   selections: SportybetSelection[],
   region = GHANA_REGION,
@@ -277,7 +319,7 @@ export async function createShareCode(
       live: false,
       reason: "live-bookmaker-calls-disabled",
       message:
-        "Live SportyBet code creation is disabled in this environment (set ENABLE_LIVE_BOOKMAKER_CALLS=true). A draft slip has been prepared locally — use “Copy selections” to recreate it in the SportyBet app.",
+        "Live SportyBet code creation is disabled in this environment (set ENABLE_LIVE_BOOKMAKER_CALLS=true).",
     };
   }
 
@@ -312,7 +354,7 @@ export async function createShareCode(
       live: false,
       reason: error instanceof Error ? error.message : "unknown-error",
       message:
-        "We could not reach SportyBet's share endpoint. Your selections are preserved below as a manual slip summary — recreate them in the SportyBet app and stake there.",
+        "We could not reach SportyBet's share endpoint. Your selections are preserved below as a manual slip summary.",
     };
   }
 }
