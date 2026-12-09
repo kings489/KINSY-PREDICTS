@@ -11,6 +11,9 @@ export const revalidate = 0;
 /**
  * GET /api/fixtures?date=YYYY-MM-DD&league=PL&confidence=45&includeFinished=true
  * All dates are Ghana-Time (Africa/Accra) day keys.
+ *
+ * getDayBoard() only returns fixtures that have a sportybetEventId, so every
+ * match in this response can be turned into a real SportyBet booking code.
  */
 export async function GET(request: Request) {
   const url = new URL(request.url);
@@ -23,13 +26,15 @@ export async function GET(request: Request) {
   const includeFinished = url.searchParams.get("includeFinished") === "true";
 
   try {
-    const board = await getDayBoard({
+    const query = {
       dayKey,
       league,
       minConfidence,
       includeFinished,
       autoAdvance: !explicitDate,
-    });
+    };
+
+    const board = await getDayBoard(query);
 
     if (liveCallsEnabled()) {
       const rows = board.groups.flatMap((group) =>
@@ -42,17 +47,11 @@ export async function GET(request: Request) {
       );
       const sync = await syncSportybetOdds(rows);
       if (sync.synced > 0) {
-        const refreshed = await getDayBoard({
-          dayKey,
-          league,
-          minConfidence,
-          includeFinished,
-          autoAdvance: !explicitDate,
-        });
+        const refreshed = await getDayBoard(query);
         return NextResponse.json({
           ok: true,
           timezone: GHANA_TZ,
-          dates: dateOptions(dayKey),
+          dates: dateOptions(todayGhanaKey()),
           liveOddsSync: sync,
           data: refreshed,
         });
@@ -75,6 +74,7 @@ export async function GET(request: Request) {
   }
 }
 
-function dateOptions(dayKey: string) {
-  return [-1, 0, 1, 2, 3].map((offset) => addDaysToKey(dayKey, offset));
+/** Today plus the next six days (Ghana-Time day keys). */
+function dateOptions(todayKey: string) {
+  return Array.from({ length: 7 }, (_, offset) => addDaysToKey(todayKey, offset));
 }
