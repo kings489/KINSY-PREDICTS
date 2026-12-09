@@ -7,7 +7,14 @@ import { FixtureCard } from "@/components/fixture-card";
 import { ArrowRightIcon, ChartIcon, InfoIcon, PitchIcon, SparkIcon, TicketIcon } from "@/components/icons";
 import { COMPETITION_BY_CODE, COMPETITION_ORDER, COMPETITIONS } from "@/server/competitions";
 import { getAccuracy, getDayBoard } from "@/server/db/repository";
-import { addDaysToKey, dayLabel, formatGhana, isValidDayKey, todayGhanaKey } from "@/server/lib/time";
+import {
+  addDaysToKey,
+  dayLabel,
+  formatGhana,
+  ghanaDayBounds,
+  isValidDayKey,
+  todayGhanaKey,
+} from "@/server/lib/time";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -62,10 +69,18 @@ export default async function HomePage({
     getAccuracy(30),
   ]);
 
-  const dayOptions = [-1, 0, 1, 2, 3, 4].map((offset) => {
+  // Today + the next 6 days, generated from the current Ghana-Time date, e.g. "Mon 09".
+  const dayOptions = Array.from({ length: 7 }, (_, offset) => {
     const key = addDaysToKey(today, offset);
-    return { key, label: offset === 0 ? "Today" : offset === 1 ? "Tomorrow" : dayLabel(key) };
+    return {
+      key,
+      label: formatGhana(ghanaDayBounds(key).start, "EEE dd"),
+      isToday: offset === 0,
+    };
   });
+
+  // The sample-data notice depends only on the API key, never on how many matches came back.
+  const showSampleBanner = !process.env.FOOTBALL_DATA_API_KEY?.trim();
 
   const competitions = COMPETITION_ORDER.map((code) => {
     const meta = COMPETITION_BY_CODE.get(code)!;
@@ -138,6 +153,17 @@ export default async function HomePage({
       <Suspense fallback={<div className="panel h-16 animate-pulse" />}>
         <BoardFilters dayOptions={dayOptions} competitions={competitions} />
       </Suspense>
+
+      {showSampleBanner ? (
+        <div className="panel-flat flex items-start gap-2 border-gold-400/30 p-3">
+          <InfoIcon className="mt-0.5 h-4 w-4 shrink-0 text-gold-400" />
+          <p className="text-[0.78rem] leading-relaxed text-mist-300">
+            <span className="font-semibold text-gold-300">Sample fixtures shown.</span> Add{" "}
+            <code className="num text-gold-300">FOOTBALL_DATA_API_KEY</code> to your environment to load
+            real fixtures.
+          </p>
+        </div>
+      ) : null}
 
       {board.autoAdvanced ? (
         <div className="panel-flat flex items-start gap-2 border-gold-400/30 p-3">
