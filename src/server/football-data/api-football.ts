@@ -25,6 +25,10 @@ export async function syncApiFootballFixtures() {
         headers: { "x-apisports-key": API_KEY },
       });
       if (!response.ok) continue;
+      if (!response.ok) {
+  console.log(`API-Football failed for league ${leagueId}: ${response.statusText}`);
+  continue;
+}
 
       const data = await response.json();
       const matches = data.response || [];
