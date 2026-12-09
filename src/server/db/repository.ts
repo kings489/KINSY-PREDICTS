@@ -1,4 +1,4 @@
-import { and, desc, eq, gte, inArray, lt, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, isNotNull, lt, ne, sql } from "drizzle-orm";
 
 import { db } from "@/db";
 import {
@@ -263,7 +263,15 @@ type LoadedBoard = Omit<DayBoard, "requestedDayKey" | "autoAdvanced">;
 async function loadDayBoard(query: FixtureQuery, now: Date): Promise<LoadedBoard> {
   const bounds = ghanaDayBounds(query.dayKey);
 
-  const conditions = [gte(fixtures.kickoffUtc, bounds.start), lt(fixtures.kickoffUtc, bounds.end)];
+  // Only fixtures that are mapped to a SportyBet event can be booked, so everything
+  // else (null or empty sportybetEventId) is excluded at the database level. Because
+  // the filter lives here, auto-advance also skips days that only have unmapped matches.
+  const conditions = [
+    gte(fixtures.kickoffUtc, bounds.start),
+    lt(fixtures.kickoffUtc, bounds.end),
+    isNotNull(fixtures.sportybetEventId),
+    ne(fixtures.sportybetEventId, ""),
+  ];
   if (query.league && COMPETITION_BY_CODE.has(query.league)) conditions.push(eq(fixtures.competitionCode, query.league));
   if (!query.includeFinished) conditions.push(eq(fixtures.status, "SCHEDULED"));
 
