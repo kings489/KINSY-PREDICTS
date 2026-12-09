@@ -7,7 +7,7 @@ import { CalendarIcon, FilterIcon } from "@/components/icons";
 import { GHANA_TZ } from "@/server/lib/time";
 
 interface FilterProps {
-  dayOptions: { key: string; label: string }[];
+  dayOptions: { key: string; label: string; isToday: boolean }[];
   competitions: { code: string; name: string; flag: string }[];
 }
 
@@ -16,7 +16,7 @@ export function BoardFilters({ dayOptions, competitions }: FilterProps) {
   const params = useSearchParams();
   const [open, setOpen] = useState(false);
 
-  const date = params.get("date") ?? dayOptions.find((option) => option.label === "Today")?.key ?? "";
+  const date = params.get("date") ?? dayOptions.find((option) => option.isToday)?.key ?? "";
   const league = params.get("league") ?? "all";
   const confidence = Number(params.get("confidence") ?? "0");
   const includeFinished = params.get("finished") === "1";
@@ -58,6 +58,9 @@ export function BoardFilters({ dayOptions, competitions }: FilterProps) {
               }`}
             >
               {option.label}
+              {option.isToday ? (
+                <span className="ml-1.5 text-[0.6rem] font-bold tracking-[0.14em] text-pitch-400">TODAY</span>
+              ) : null}
             </button>
           );
         })}
