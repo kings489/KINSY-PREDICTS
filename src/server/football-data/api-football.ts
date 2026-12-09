@@ -21,7 +21,7 @@ export async function syncApiFootballFixtures() {
 
   for (const [leagueId, code] of Object.entries(LEAGUE_MAP)) {
     try {
-      const response = await fetch(`${API_BASE}/fixtures?league=${leagueId}&season=2024&next=10`, {
+     const response = await fetch(`${API_BASE}/fixtures?league=${leagueId}&season=2025&next=10`, {
         headers: { "x-apisports-key": API_KEY },
       });
       if (!response.ok) continue;
