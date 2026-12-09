@@ -1,3 +1,4 @@
+import { syncApiFootballFixtures } from "@/server/football-data/api-football";
 import { NextResponse } from "next/server";
 import { eq } from "drizzle-orm";
 
@@ -29,7 +30,7 @@ export async function POST(request: Request) {
 
   try {
     const synced = await syncAll();
-    
+    await syncApiFootballFixtures();
     // NEW: Wrapped the standings loop in a try/catch so it skips restricted leagues
     for (const competition of COMPETITIONS) {
       try {
